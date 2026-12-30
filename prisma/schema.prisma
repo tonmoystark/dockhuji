@@ -7,3 +7,384 @@ datasource db {
   provider = "postgresql"
 }
 
+enum UserRole {
+  PATIENT
+  DOCTOR
+  ADMIN
+}
+
+enum ProfileVerificationStatus {
+  UNVERIFIED
+  PENDING
+  VERIFIED
+  REJECTED
+}
+
+enum VerificationRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum Weekday {
+  MONDAY
+  TUESDAY
+  WEDNESDAY
+  THURSDAY
+  FRIDAY
+  SATURDAY
+  SUNDAY
+}
+
+enum AuditEntityType {
+  USER
+  DOCTOR_PROFILE
+  CHAMBER
+  SCHEDULE_SLOT
+  SPECIALTY
+  LOCATION
+  VERIFICATION_REQUEST
+}
+
+enum AuditAction {
+  PROFILE_CREATED
+  PROFILE_UPDATED
+  PROFILE_DELETED
+  PROFILE_CLAIMED
+  PROFILE_VERIFICATION_SUBMITTED
+  PROFILE_VERIFICATION_APPROVED
+  PROFILE_VERIFICATION_REJECTED
+  PROFILE_VERIFICATION_DIRECT_APPROVED
+  PROFILE_VERIFICATION_REVOKED
+  CHAMBER_CREATED
+  CHAMBER_UPDATED
+  CHAMBER_DELETED
+  SCHEDULE_SLOT_CREATED
+  SCHEDULE_SLOT_UPDATED
+  SCHEDULE_SLOT_DELETED
+  SPECIALTY_CREATED
+  SPECIALTY_UPDATED
+  SPECIALTY_DELETED
+  LOCATION_CREATED
+  LOCATION_UPDATED
+  LOCATION_DELETED
+}
+
+model User {
+  id            String   @id
+  name          String
+  email         String   @unique
+  emailVerified Boolean  @default(false)
+  image         String?
+  phone         String?
+  role          UserRole @default(PATIENT)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  sessions             Session[]
+  accounts             Account[]
+  ownedDoctorProfiles  DoctorProfile[]       @relation("DoctorProfileOwner")
+  createdProfiles      DoctorProfile[]       @relation("DoctorProfileCreator")
+  verifiedProfiles     DoctorProfile[]       @relation("DoctorProfileVerifier")
+  verificationRequests VerificationRequest[]
+  reviewedRequests     VerificationRequest[] @relation("VerificationReviewer")
+  auditLogs            AuditLog[]
+}
+
+model Session {
+  id        String   @id
+  expiresAt DateTime
+  token     String   @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  ipAddress String?
+  userAgent String?
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model Account {
+  id                    String    @id
+  accountId             String
+  providerId            String
+  userId                String
+  accessToken           String?
+  refreshToken          String?
+  idToken               String?
+  accessTokenExpiresAt  DateTime?
+  refreshTokenExpiresAt DateTime?
+  scope                 String?
+  password              String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([providerId, accountId])
+  @@index([userId])
+}
+
+model Verification {
+  id         String   @id
+  identifier String
+  value      String
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([identifier])
+}
+
+model Specialty {
+  id          String   @id @default(cuid())
+  name        String   @unique
+  slug        String   @unique
+  description String?
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  doctorProfiles DoctorProfile[]
+
+  @@index([isActive, name])
+}
+
+model Location {
+  id        String   @id @default(cuid())
+  name      String
+  slug      String   @unique
+  city      String
+  state     String?
+  country   String   @default("Bangladesh")
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  chambers Chamber[]
+
+  @@unique([country, city, name])
+  @@index([isActive, city, name])
+}
+
+model DoctorProfile {
+  id                  String                    @id @default(cuid())
+  ownerId             String?
+  createdById         String
+  specialtyId         String
+  fullName            String
+  slug                String                    @unique
+  bio                 String?
+  education           String[]
+  languages           String[]
+  phone               String?
+  isPhonePublished    Boolean                   @default(false)
+  whatsapp            String?
+  isWhatsappPublished Boolean                   @default(false)
+  email               String?
+  isEmailPublished    Boolean                   @default(false)
+  status              ProfileVerificationStatus @default(UNVERIFIED)
+  verifiedAt          DateTime?
+  verifiedById        String?
+  viewCount           Int                       @default(0)
+  deletedAt           DateTime?
+  createdAt           DateTime                  @default(now())
+  updatedAt           DateTime                  @updatedAt
+
+  owner                User?                 @relation("DoctorProfileOwner", fields: [ownerId], references: [id], onDelete: SetNull)
+  createdBy            User                  @relation("DoctorProfileCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  verifiedBy           User?                 @relation("DoctorProfileVerifier", fields: [verifiedById], references: [id], onDelete: SetNull)
+  specialty            Specialty             @relation(fields: [specialtyId], references: [id], onDelete: Restrict)
+  chambers             Chamber[]
+  verificationRequests VerificationRequest[]
+  slugHistory          DoctorProfileSlug[]
+
+  @@index([status, fullName])
+  @@index([specialtyId, status])
+  @@index([ownerId])
+  @@index([deletedAt])
+}
+
+model DoctorProfileSlug {
+  id        String   @id @default(cuid())
+  profileId String
+  oldSlug   String   @unique
+  createdAt DateTime @default(now())
+
+  profile DoctorProfile @relation(fields: [profileId], references: [id], onDelete: Cascade)
+
+  @@index([profileId])
+}
+
+model Chamber {
+  id               String   @id @default(cuid())
+  doctorProfileId  String
+  locationId       String
+  name             String
+  address          String
+  area             String
+  phone            String?
+  isPhonePublished Boolean  @default(false)
+  feeMin           Int?
+  feeMax           Int?
+  isActive         Boolean  @default(true)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  doctorProfile DoctorProfile  @relation(fields: [doctorProfileId], references: [id], onDelete: Cascade)
+  location      Location       @relation(fields: [locationId], references: [id], onDelete: Restrict)
+  scheduleSlots ScheduleSlot[]
+
+  @@index([doctorProfileId, isActive])
+  @@index([locationId, isActive])
+  @@index([feeMin, feeMax])
+}
+
+model ScheduleSlot {
+  id        String   @id @default(cuid())
+  chamberId String
+  weekday   Weekday
+  startTime DateTime @db.Time(6)
+  endTime   DateTime @db.Time(6)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  chamber Chamber @relation(fields: [chamberId], references: [id], onDelete: Cascade)
+
+  @@unique([chamberId, weekday, startTime, endTime])
+  @@index([chamberId, weekday, isActive])
+}
+
+model VerificationRequest {
+  id                    String                    @id @default(cuid())
+  doctorProfileId       String
+  submittedById         String
+  reviewedById          String?
+  status                VerificationRequestStatus @default(PENDING)
+  licenseNumber         String
+  registrationAuthority String
+  specialtyProofUrl     String
+  governmentIdUrl       String?
+  rejectionReason       String?
+  submittedAt           DateTime                  @default(now())
+  reviewedAt            DateTime?
+  createdAt             DateTime                  @default(now())
+  updatedAt             DateTime                  @updatedAt
+
+  doctorProfile DoctorProfile @relation(fields: [doctorProfileId], references: [id], onDelete: Cascade)
+  submittedBy   User          @relation(fields: [submittedById], references: [id], onDelete: Restrict)
+  reviewedBy    User?         @relation("VerificationReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+
+  @@index([doctorProfileId, status, submittedAt])
+  @@index([status, submittedAt])
+  @@index([submittedById])
+}
+
+model AuditLog {
+  id         String          @id @default(cuid())
+  actorId    String?
+  action     AuditAction
+  entityType AuditEntityType
+  entityId   String
+  before     Json?
+  after      Json?
+  ipAddress  String?
+  createdAt  DateTime        @default(now())
+
+  actor User? @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([actorId, createdAt])
+  @@index([entityType, entityId, createdAt])
+  @@index([action, createdAt])
+}
+
+/**
+ * // Phase 2 models
+ * enum BookingStatus {
+ * REQUESTED
+ * CONFIRMED
+ * DECLINED
+ * COMPLETED
+ * CANCELLED
+ * NO_SHOW
+ * }
+ * model Booking {
+ * id        String        @id @default(cuid())
+ * patientId String
+ * chamberId String
+ * slotId    String
+ * date      DateTime      @db.Date
+ * status    BookingStatus @default(REQUESTED)
+ * createdAt DateTime      @default(now())
+ * updatedAt DateTime      @updatedAt
+ * }
+ * model Review {
+ * id        String   @id @default(cuid())
+ * bookingId String   @unique
+ * patientId String
+ * profileId String
+ * rating    Int
+ * comment   String?
+ * isHidden  Boolean  @default(false)
+ * hiddenReason String?
+ * createdAt DateTime @default(now())
+ * updatedAt DateTime @updatedAt
+ * }
+ * model AnalyticsEvent {
+ * id        String   @id @default(cuid())
+ * profileId String?
+ * type      String
+ * metadata  Json?
+ * createdAt DateTime @default(now())
+ * @@index([profileId, type, createdAt])
+ * }
+ */
+
+/**
+ * // Phase 3 models
+ * enum SubscriptionStatus {
+ * ACTIVE
+ * PAST_DUE
+ * CANCELLED
+ * }
+ * model SubscriptionPlan {
+ * id          String   @id @default(cuid())
+ * name        String   @unique
+ * entitlements Json
+ * createdAt   DateTime @default(now())
+ * updatedAt   DateTime @updatedAt
+ * }
+ * model Subscription {
+ * id        String             @id @default(cuid())
+ * doctorId  String
+ * planId    String
+ * status    SubscriptionStatus @default(ACTIVE)
+ * providerSubscriptionId String @unique
+ * currentPeriodEnd DateTime
+ * createdAt DateTime @default(now())
+ * updatedAt DateTime @updatedAt
+ * }
+ * model BillingWebhookEvent {
+ * id         String   @id @default(cuid())
+ * providerEventId String @unique
+ * payload    Json
+ * processedAt DateTime?
+ * createdAt  DateTime @default(now())
+ * }
+ * model AdPlacement {
+ * id        String   @id @default(cuid())
+ * name      String
+ * startsAt  DateTime
+ * endsAt    DateTime
+ * creativeUrl String
+ * targetUrl String
+ * isActive  Boolean @default(true)
+ * createdAt DateTime @default(now())
+ * }
+ * model Symptom {
+ * id   String @id @default(cuid())
+ * name String @unique
+ * slug String @unique
+ * }
+ */
