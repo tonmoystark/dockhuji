@@ -1,9 +1,11 @@
 # Backend PRD — Doctor Directory Platform
 
-**Version:** 1.1
+**Version:** 1.2
 **Status:** Final for DB design
 **Stack:** Next.js (App Router) · TypeScript · PostgreSQL (Neon) · Prisma · TanStack Query · Zustand · shadcn/ui · Better Auth · Zod + React Hook Form
 **Scope:** Backend behavior, data flows, authorization, security, and phased feature rollout. UI design is out of scope.
+
+**Language support:** The application is bilingual. Public and authenticated UI, validation messages, emails, notifications, taxonomy labels, SEO metadata, and API error responses must support English and Bangla (`en` and `bn`).
 
 ---
 
@@ -16,7 +18,10 @@ A doctor directory where patients can search and view doctor profiles (specialty
 - A doctor can have **multiple chambers in Phase 1**.
 - Contact fields are **opt-in per field** via a publish flag.
 - Booking is **Phase 2**.
-- Claim proof is **email match only**.
+- The application supports English and Bangla (`en` and `bn`) across public/authenticated UI, API messages, emails, notifications, taxonomy, and SEO metadata.
+- English and Bangla content is stored explicitly; the API must never derive Bangla text by machine transliteration at response time.
+- The API and UI use `Accept-Language` or an explicit `lang`/`locale` parameter for localized responses. `en` is the fallback locale.
+- Claim proof supports **email match as the fast path**, plus a **manual claim fallback** reviewed by an admin when the profile has no email or the email does not match.
 
 ---
 
@@ -30,6 +35,17 @@ A doctor directory where patients can search and view doctor profiles (specialty
 | **Admin** | Platform operator | Create doctor profiles, approve/reject/revoke verification, edit any profile, manage taxonomy, moderate reviews (Phase 2+), view platform analytics |
 
 **Authorization model:** Role is stored on the user record. A `DoctorProfile` has an owner (`userId`, nullable for admin-created unclaimed profiles). A Doctor can only mutate profiles they own. Admin bypasses ownership checks. All authorization is enforced server-side (Route Handlers / Server Actions), never in client components.
+
+### 2.1 Localization and Content Rules
+
+- Supported locales are `en` (English) and `bn` (Bangla).
+- Persist localized user-facing content separately, for example `nameEn`/`nameBn`, `bioEn`/`bioBn`, `addressEn`/`addressBn`, and corresponding taxonomy fields.
+- Required localized fields must be validated for the locale used to create or update the record. Do not silently publish a record with missing required localized content.
+- Public API responses must include an explicit locale and localized fields. When a requested localized field is unavailable, use the configured fallback (`en`) and expose the fallback/locale metadata; do not silently return an empty string.
+- Search and filtering must support English and Bangla input, using normalized database fields/indexes appropriate for both scripts.
+- Validation messages, auth messages, API errors, emails, notifications, badge labels, precaution messages, and admin review messages must have both English and Bangla variants.
+- SEO pages and metadata must provide English and Bangla variants with appropriate canonical and alternate/hreflang links.
+- Numbers and dates shown to users must follow locale-aware formatting. Store times and dates in UTC/database types and format only at the presentation boundary.
 
 ---
 
@@ -81,9 +97,9 @@ A doctor directory where patients can search and view doctor profiles (specialty
 ### 5.1 Features
 
 **F1. Doctor self-registration and profile creation**
-- Doctor signs up via Better Auth (email/password, email verification required).
+- Doctor signs up via Better Auth (email/password, email verification required) and selects or inherits a supported locale.
 - On first login, the doctor creates a `DoctorProfile` in `UNVERIFIED` state.
-- Fields: full name, specialty (from taxonomy), bio, education, languages, and one or more chambers (address, city/area, schedule, fee, per-field publish flags).
+- Fields: full name in English and Bangla, specialty (from bilingual taxonomy), bio in both languages, education, languages, and one or more chambers (address/city/area in English and Bangla where required, schedule, fee, per-field publish flags).
 - Profile is publicly listed immediately with the "Unverified" badge and precaution message.
 
 **F2. Admin-created doctor profiles**
@@ -91,10 +107,10 @@ A doctor directory where patients can search and view doctor profiles (specialty
 - Created as `UNVERIFIED`, `ownerId = null` (unclaimed). Only admins can edit until claimed.
 - Subject to the same verification rules.
 
-**F3. Claim flow (email match only)**
-- A registered doctor can claim an unclaimed profile by proving control of the **email on record** (email verification link sent to that address).
-- On successful claim, `ownerId` is set to the claiming user; audit log records the claim.
-- If the email does not match, the claim is rejected — no admin override in Phase 1.
+**F3. Claim flow (email match fast path + manual claim fallback)**
+- **Fast Path (Email Match):** If the unclaimed profile has an email on record and the authenticated, email-verified doctor matches it, send a verification link to that email. On confirmation, assign `ownerId` to the claiming user and write a claim audit entry.
+- **Fallback Path (Manual Claim):** If the profile has no email on record or the email does not match, allow the authenticated, email-verified doctor to submit a manual claim request with supporting proof: BM&DC registration number, chamber visiting card/prescription pad image, or optional government ID URL, plus a note. An admin reviews the queue and approves or rejects it; rejection requires a reason.
+- Claiming ownership (`ownerId`) and profile verification (`VERIFIED`) remain separate. Approving a manual claim assigns ownership only; the profile remains `UNVERIFIED` until its verification lifecycle is approved.
 
 **F4. Verification request flow**
 - Doctor (owner) submits a verification request from the dashboard.
@@ -102,13 +118,14 @@ A doctor directory where patients can search and view doctor profiles (specialty
 - Approve/reject with conditional updates and audit logging.
 
 **F5. Search and filtering**
-- Search by doctor name (case-insensitive, prefix/substring).
+- Search by doctor name in English or Bangla (case-insensitive, prefix/substring).
 - Filter by specialty, city/area, and optionally fee range.
 - Server-side pagination. Default sort: verified first, then name.
 - Public API returns only public-safe fields; never returns license numbers, admin notes, user emails, or unpublished contact fields.
 
 **F6. SEO page generation**
-- Server-rendered pages: doctor profile (`/doctors/[slug]`), specialty×location (`/specialties/[specialty]/[city]`), sitemap.
+- Server-rendered pages: doctor profile (`/[locale]/doctors/[slug]` or equivalent locale-aware route), specialty×location (`/[locale]/specialties/[specialty]/[city]`), sitemap.
+- Generate English and Bangla metadata, canonical URLs, and alternate/hreflang links.
 - Slugs generated from name + short unique suffix. Slug changes 301-redirect from the old slug.
 
 **F7. Multi-chamber support**
@@ -122,7 +139,7 @@ A doctor directory where patients can search and view doctor profiles (specialty
 - Public API returns a contact field only if `isPublished = true`.
 
 **F9. Taxonomy management (admin)**
-- CRUD for specialties and cities/areas. Doctors select from these; no free-text specialties.
+- CRUD for specialties and cities/areas in English and Bangla. Doctors select from these; no free-text specialties.
 
 ### 5.2 Phase 1 API surface (indicative)
 
@@ -135,13 +152,16 @@ A doctor directory where patients can search and view doctor profiles (specialty
 | PATCH | `/api/doctors/[id]` | owner/admin | Update profile |
 | POST | `/api/doctors/[id]/chambers` | owner/admin | Add chamber |
 | PATCH/DELETE | `/api/chambers/[id]` | owner/admin | Edit/delete chamber |
-| POST | `/api/doctors/[id]/claim` | doctor | Claim unclaimed profile via email match |
+| POST | `/api/doctors/[id]/claim` | doctor | Email-match fast path or manual claim fallback |
+| GET | `/api/admin/claim-requests` | admin | Manual claim review queue |
+| POST | `/api/admin/claim-requests/[id]/approve` | admin | Approve manual claim and assign ownership |
+| POST | `/api/admin/claim-requests/[id]/reject` | admin | Reject manual claim with reason |
 | POST | `/api/doctors/[id]/verification-requests` | owner | Submit verification |
 | GET | `/api/admin/verification-requests` | admin | Review queue |
 | POST | `/api/admin/verification-requests/[id]/approve` | admin | Approve |
 | POST | `/api/admin/verification-requests/[id]/reject` | admin | Reject |
 | POST | `/api/admin/doctors` | admin | Create profile |
-| GET/POST | `/api/admin/specialties`, `/api/admin/locations` | admin | Taxonomy |
+| GET/POST | `/api/admin/specialties`, `/api/admin/locations` | admin | Bilingual taxonomy |
 
 ### 5.3 Phase 1 non-goals
 No bookings, no reviews, no payments, no doctor analytics beyond a view counter.
@@ -318,7 +338,10 @@ This section is mandatory across all phases unless noted.
 
 **Phase 1 is done when:**
 - A doctor can register, create a profile with multiple chambers, submit a verification request, and an admin can approve it.
-- An admin can create an unverified profile; a doctor can claim it via email match.
+- An admin can create an unverified profile; a doctor can claim it via email match or submit it for manual claim approval, and an admin can approve or reject the manual claim.
+- English and Bangla locale switching works across public/authenticated UI, API messages, emails, notifications, taxonomy, validation messages, and SEO metadata.
+- Public and admin APIs return localized content using `en` fallback and expose missing-fallback metadata without returning empty localized strings.
+- English and Bangla search, taxonomy, profile content, and SEO alternate/hreflang pages are tested.
 - Guests can search/filter and view profiles with correct verified/unverified badges and the precaution message.
 - Per-field contact publish flags are enforced in public API responses.
 - Verification race conditions return 409.

@@ -4,6 +4,8 @@
 **Prerequisite Status:** Prisma schema and PostgreSQL database configured; Better Auth configured  
 **Target Architecture:** Next.js App Router Route Handlers (`app/api/**`) + TanStack Query + Better Auth + Prisma + Zod
 
+**Language Support:** The application is bilingual. Implement English (`en`) and Bangla (`bn`) across UI, API messages, emails, notifications, taxonomy, validation, SEO metadata, and public content.
+
 ---
 
 ## 1. Golden Rule of Build Order
@@ -18,6 +20,8 @@ Never begin with public pages or route handlers. Build from the inside out so au
 6. **Layer 6:** Pages, SEO, sitemap, and UI
 
 Do not mark a module complete until its authorization, validation, public-data exposure, audit, rate-limit, test, and error cases pass.
+
+Localization is a cross-cutting Phase 1 requirement. Build locale utilities and message schemas before route handlers, and use localized DTOs at every public boundary.
 
 ---
 
@@ -57,6 +61,17 @@ Create these files before adding route handlers:
 - [ ] **`lib/public-dto.ts`**
   - Explicit public field projections.
   - Never pass Prisma models directly to public responses.
+- [ ] **`lib/i18n.ts`**
+  - Resolve `en` and `bn` from `Accept-Language`, an explicit locale/`lang`, or a persisted user preference.
+  - Use `en` as the fallback.
+  - Expose locale/fallback metadata in localized DTOs.
+- [ ] **`lib/localized-content.ts`**
+  - Select localized fields and fallback content safely.
+  - Normalize and select English/Bangla search values.
+  - Never machine-transliterate Bangla text at response time.
+- [ ] **`lib/date-time.ts`**
+  - Format dates, times, and numbers using the resolved locale.
+  - Keep UTC/database values separate from presentation formatting.
 - [ ] **`lib/slug.ts`**
   - Generate unique URL-safe slugs.
   - Preserve old slugs and support `301` redirects.
@@ -74,7 +89,8 @@ Create these files before adding route handlers:
   - Validate weekday, start time, end time, and active state.
   - Require end time to be after start time.
 - [ ] **`claim.schema.ts`**
-  - Validate claim request and token values.
+  - Validate email-match tokens.
+  - Validate manual claim payloads: proof type, BM&DC/license number, supporting document URL, optional note, and admin reject reason.
 - [ ] **`verification-request.schema.ts`**
   - Validate license number, registration authority, specialty proof URL, and optional government ID URL.
 - [ ] **`verification-review.schema.ts`**
@@ -86,8 +102,12 @@ Create these files before adding route handlers:
   - Create/update location.
 - [ ] **`doctor-search.schema.ts`**
   - Validate search, specialty, city/area, fee range, sort, and pagination.
+- [ ] **`locale.schema.ts`**
+  - Validate supported locales (`en`, `bn`) and optional locale overrides.
 
 Run all schemas at server boundaries. Client validation is optional UX only.
+
+Add English and Bangla message variants for validation errors, API errors, auth messages, emails, notifications, admin review messages, badges, and precaution text.
 
 ### 2.3 Better Auth
 
@@ -104,6 +124,7 @@ Run all schemas at server boundaries. Client validation is optional UX only.
 - [ ] Rotate or invalidate sessions after role or email changes.
 - [ ] Apply auth endpoint rate limits.
 - [ ] Test email/password and Google account behavior.
+- [ ] Localize auth, email verification, password reset, and Google sign-in messages in English and Bangla.
 
 Use the existing Prisma adapter and Prisma client.
 
@@ -127,6 +148,9 @@ Use the existing Prisma adapter and Prisma client.
 
 Required behavior:
 
+- Store bilingual specialty name/slug labels.
+- Return localized labels using the requested locale.
+- Support English and Bangla search input.
 - Unique name and slug.
 - Admin-only access.
 - Prefer deactivation if profiles reference a specialty.
@@ -141,6 +165,8 @@ Required behavior:
 
 Required behavior:
 
+- Store bilingual location/city/area labels.
+- Return localized labels using the requested locale.
 - Unique location slug.
 - Unique country/city/name combination.
 - Admin-only access.
@@ -161,6 +187,8 @@ Required behavior:
 - Doctor-created profiles start `UNVERIFIED`.
 - Admin-created profiles start `UNVERIFIED` and may have `ownerId = null`.
 - Public contact fields default to unpublished.
+- Store and validate English/Bangla profile fields as required.
+- Resolve localized public profile fields with `en` fallback metadata.
 - Public responses use explicit DTOs.
 - Only owner or admin can update.
 - Email-verified doctors only can mutate profiles.
@@ -183,6 +211,7 @@ Public API must never expose:
 - [ ] Redirect old slugs with `301`.
 - [ ] Never recycle old slugs.
 - [ ] Include canonical URLs in public pages.
+- [ ] Generate locale-aware routes and alternate/hreflang metadata.
 
 ### 2.7 Chamber and Schedule Modules
 
@@ -194,6 +223,8 @@ Public API must never expose:
 
 Required behavior:
 
+- Public DTO includes localized chamber/address/area fields.
+- Search supports English and Bangla chamber/location values.
 - Doctors can manage multiple chambers.
 - Ownership is checked through the doctor profile.
 - Chamber phone is public only when `isPhonePublished = true`.
@@ -220,19 +251,42 @@ Required behavior:
 #### Module G — Profile Claims
 
 - [ ] `POST /api/doctors/[id]/claim`
+- [ ] `GET /api/admin/claim-requests`
+- [ ] `POST /api/admin/claim-requests/[id]/approve`
+- [ ] `POST /api/admin/claim-requests/[id]/reject`
 
 Required behavior:
 
-- Authenticated and email-verified doctor only.
-- Profile must be unclaimed.
-- Registered email must match the profile email.
-- Claim proof is sent to the profile email.
-- Ownership changes only after successful email verification.
-- Concurrent claims cannot assign multiple owners.
-- Failure cooldown and claim rate limits apply.
-- Successful claim writes an audit log.
+- **Email-match fast path**
+  - Authenticated, email-verified doctor only.
+  - Profile must be unclaimed.
+  - Profile must have an email on record.
+  - Registered doctor email must match the profile email.
+  - Send a verification link to the profile email.
+  - Assign `ownerId` only after successful token verification.
+- **Manual claim fallback**
+  - Allow when the profile has no email or the email does not match.
+  - Require supporting proof: proof type, BM&DC/license number, document URL, and optional note.
+  - Create a `PENDING` claim request.
+  - Enforce only one active pending claim per doctor/profile pair using a database constraint or conditional check; return `409` on conflict.
+- **Admin review**
+  - Admin queue lists pending manual claims.
+  - Approve assigns `ownerId` only and keeps the profile `UNVERIFIED`.
+  - Reject requires a reason and keeps the profile unclaimed.
+  - Use atomic conditional updates on approve/reject.
+  - Return `409` on races or when the profile is already claimed.
+- **Audit**
+  - Write audit entries for manual claim submit, approve, and reject.
+  - Include rejection reason and reviewer ID for rejection.
+- **Private document handling**
+  - Validate MIME type and size.
+  - Store outside the public web root.
+  - Serve through signed URLs.
+  - Never expose claim documents or notes in public DTOs.
+- Apply failure cooldown and claim rate limits.
+- Write audit entries for successful email-match claims.
 
-Return `409` for a concurrent ownership conflict.
+Email-match and manual approval ownership changes must remain separate from profile verification.
 
 ### 2.9 Verification Workflow
 
@@ -299,7 +353,7 @@ Historical requirement:
 
 Support:
 
-- Case-insensitive name search.
+- Case-insensitive name search in English or Bangla.
 - Specialty filter.
 - City/area filter.
 - Optional fee range.
@@ -316,6 +370,8 @@ Query requirements:
 
 Caching requirements:
 
+- Cache localized responses by locale.
+- Include locale in cache keys/tags.
 - Tag doctor, specialty, and location responses.
 - Revalidate affected tags after mutations.
 - Set appropriate public cache headers.
@@ -324,8 +380,11 @@ Caching requirements:
 
 - [ ] `/doctors/[slug]`
 - [ ] `/specialties/[specialty]/[city]`
+- [ ] Locale-aware routes or equivalent locale routing for `en` and `bn`.
 - [ ] Sitemap.
 - [ ] Canonical URLs.
+- [ ] Alternate/hreflang links.
+- [ ] English and Bangla metadata.
 - [ ] Structured metadata.
 - [ ] Old-slug `301` redirects.
 - [ ] Verified/unverified badge and unverified precaution text.
@@ -342,6 +401,7 @@ Public pages must contain only public DTO fields.
 - [ ] Claim: 5 requests/user/hour.
 - [ ] Return `429` with `Retry-After`.
 - [ ] Apply strict Zod validation.
+- [ ] Return localized validation and API errors in `en`/`bn`.
 - [ ] Reject unknown fields.
 - [ ] Validate URL schemes.
 - [ ] Validate document MIME type and size.
@@ -379,12 +439,21 @@ Audit logs must be append-only and admin-queryable.
 
 - [ ] Unit tests for auth/authorization helpers.
 - [ ] Unit tests for Zod schemas.
+- [ ] Locale resolution tests for `en`, `bn`, invalid locale, and fallback.
+- [ ] English/Bangla DTO and fallback tests.
+- [ ] English/Bangla validation, auth, email, notification, and API error message tests.
+- [ ] English/Bangla taxonomy/profile search tests.
+- [ ] SEO canonical and hreflang tests.
 - [ ] Better Auth email/password tests.
 - [ ] Better Auth Google OAuth tests.
 - [ ] Owner/admin authorization tests.
 - [ ] Profile create/update tests.
 - [ ] Chamber/schedule tests.
-- [ ] Claim tests.
+- [ ] Email-match claim tests.
+- [ ] Manual claim submission tests.
+- [ ] Manual claim admin approve/reject tests.
+- [ ] Manual claim concurrency tests returning `409`.
+- [ ] Manual claim private-document and note exposure tests.
 - [ ] Verification submit/resubmit tests.
 - [ ] Verification approve/reject concurrency tests.
 - [ ] Public DTO exposure tests.
@@ -399,9 +468,17 @@ Phase 1 is complete only when:
 
 - [ ] Doctor registration and email verification work.
 - [ ] Google sign-in works.
+- [ ] English and Bangla locale switching works across public and authenticated UI.
+- [ ] Validation, auth, API, email, notification, and admin messages exist in English and Bangla.
+- [ ] English/Bangla taxonomy, profile content, search, and SEO pages work.
+- [ ] Missing localized content uses `en` fallback with explicit metadata.
 - [ ] Doctor can create a profile and multiple chambers.
 - [ ] Admin can create an unclaimed profile.
 - [ ] Doctor can claim an unclaimed profile by verified email.
+- [ ] Doctor can submit a manual claim with supporting proof when email matching is unavailable.
+- [ ] Admin can approve or reject manual claims, including required rejection reasons.
+- [ ] Manual claim races and already-claimed profiles return `409`.
+- [ ] Claim documents and notes never appear in public DTOs.
 - [ ] Verification approval, rejection, resubmission, direct verification, and revocation work.
 - [ ] Verification races return `409`.
 - [ ] Public search/filter/pagination works.

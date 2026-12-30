@@ -44,6 +44,7 @@ enum AuditEntityType {
   SPECIALTY
   LOCATION
   VERIFICATION_REQUEST
+  CLAIM_REQUEST
 }
 
 enum AuditAction {
@@ -51,6 +52,9 @@ enum AuditAction {
   PROFILE_UPDATED
   PROFILE_DELETED
   PROFILE_CLAIMED
+  MANUAL_CLAIM_SUBMITTED
+  MANUAL_CLAIM_APPROVED
+  MANUAL_CLAIM_REJECTED
   PROFILE_VERIFICATION_SUBMITTED
   PROFILE_VERIFICATION_APPROVED
   PROFILE_VERIFICATION_REJECTED
@@ -70,6 +74,19 @@ enum AuditAction {
   LOCATION_DELETED
 }
 
+enum ClaimRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum ClaimProofType {
+  BMDC_REGISTRATION
+  CHAMBER_VISITING_CARD
+  PRESCRIPTION_PAD
+  GOVERNMENT_ID
+}
+
 model User {
   id            String   @id
   name          String
@@ -78,6 +95,7 @@ model User {
   image         String?
   phone         String?
   role          UserRole @default(PATIENT)
+  locale        String   @default("en")
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 
@@ -88,6 +106,8 @@ model User {
   verifiedProfiles     DoctorProfile[]       @relation("DoctorProfileVerifier")
   verificationRequests VerificationRequest[]
   reviewedRequests     VerificationRequest[] @relation("VerificationReviewer")
+  claimRequests        ClaimRequest[]
+  reviewedClaims       ClaimRequest[]        @relation("ClaimReviewer")
   auditLogs            AuditLog[]
 }
 
@@ -137,25 +157,33 @@ model Verification {
 }
 
 model Specialty {
-  id          String   @id @default(cuid())
-  name        String   @unique
-  slug        String   @unique
-  description String?
-  isActive    Boolean  @default(true)
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  id            String   @id @default(cuid())
+  nameEn        String
+  nameBn        String
+  slug          String   @unique
+  descriptionEn String?
+  descriptionBn String?
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
 
   doctorProfiles DoctorProfile[]
 
-  @@index([isActive, name])
+  @@unique([nameEn])
+  @@unique([nameBn])
+  @@index([isActive, nameEn])
+  @@index([isActive, nameBn])
 }
 
 model Location {
   id        String   @id @default(cuid())
-  name      String
+  nameEn    String
+  nameBn    String
   slug      String   @unique
-  city      String
-  state     String?
+  cityEn    String
+  cityBn    String
+  stateEn   String?
+  stateBn   String?
   country   String   @default("Bangladesh")
   isActive  Boolean  @default(true)
   createdAt DateTime @default(now())
@@ -163,8 +191,10 @@ model Location {
 
   chambers Chamber[]
 
-  @@unique([country, city, name])
-  @@index([isActive, city, name])
+  @@unique([country, cityEn, nameEn])
+  @@unique([country, cityBn, nameBn])
+  @@index([isActive, cityEn, nameEn])
+  @@index([isActive, cityBn, nameBn])
 }
 
 model DoctorProfile {
@@ -172,9 +202,11 @@ model DoctorProfile {
   ownerId             String?
   createdById         String
   specialtyId         String
-  fullName            String
+  fullNameEn          String
+  fullNameBn          String
   slug                String                    @unique
-  bio                 String?
+  bioEn               String?
+  bioBn               String?
   education           String[]
   languages           String[]
   phone               String?
@@ -197,9 +229,11 @@ model DoctorProfile {
   specialty            Specialty             @relation(fields: [specialtyId], references: [id], onDelete: Restrict)
   chambers             Chamber[]
   verificationRequests VerificationRequest[]
+  claimRequests        ClaimRequest[]
   slugHistory          DoctorProfileSlug[]
 
-  @@index([status, fullName])
+  @@index([status, fullNameEn])
+  @@index([status, fullNameBn])
   @@index([specialtyId, status])
   @@index([ownerId])
   @@index([deletedAt])
@@ -220,9 +254,12 @@ model Chamber {
   id               String   @id @default(cuid())
   doctorProfileId  String
   locationId       String
-  name             String
-  address          String
-  area             String
+  nameEn           String
+  nameBn           String
+  addressEn        String
+  addressBn        String
+  areaEn           String
+  areaBn           String
   phone            String?
   isPhonePublished Boolean  @default(false)
   feeMin           Int?
@@ -275,6 +312,32 @@ model VerificationRequest {
   doctorProfile DoctorProfile @relation(fields: [doctorProfileId], references: [id], onDelete: Cascade)
   submittedBy   User          @relation(fields: [submittedById], references: [id], onDelete: Restrict)
   reviewedBy    User?         @relation("VerificationReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+
+  @@index([doctorProfileId, status, submittedAt])
+  @@index([status, submittedAt])
+  @@index([submittedById])
+}
+
+model ClaimRequest {
+  id                    String             @id @default(cuid())
+  doctorProfileId       String
+  submittedById         String
+  reviewedById          String?
+  status                ClaimRequestStatus @default(PENDING)
+  proofType             ClaimProofType
+  licenseNumber         String
+  supportingDocumentUrl String
+  governmentIdUrl       String?
+  note                  String?
+  rejectionReason       String?
+  submittedAt           DateTime           @default(now())
+  reviewedAt            DateTime?
+  createdAt             DateTime           @default(now())
+  updatedAt             DateTime           @updatedAt
+
+  doctorProfile DoctorProfile @relation(fields: [doctorProfileId], references: [id], onDelete: Cascade)
+  submittedBy   User          @relation(fields: [submittedById], references: [id], onDelete: Restrict)
+  reviewedBy    User?         @relation("ClaimReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
 
   @@index([doctorProfileId, status, submittedAt])
   @@index([status, submittedAt])
