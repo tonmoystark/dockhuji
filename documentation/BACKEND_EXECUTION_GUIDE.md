@@ -38,6 +38,8 @@ Create these files before adding route handlers:
   - Support `400`, `401`, `403`, `404`, `409`, `429`, and `500`.
 - [ ] **`lib/env.ts`**
   - Validate `DATABASE_URL`, `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`, email configuration, and Google OAuth variables.
+  - Validate Cloudinary variables: `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET`, and `CLOUDINARY_UPLOAD_FOLDER`.
+  - Validate Upstash Redis variables: `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN`.
   - Fail fast on missing server variables.
 - [ ] **`lib/auth-guard.ts`**
   - Resolve Better Auth session.
@@ -55,9 +57,11 @@ Create these files before adding route handlers:
   - Map Prisma errors to API errors.
   - Map `P2002` to `409 Conflict`.
 - [ ] **`lib/rate-limit.ts`**
-  - Use a shared serverless-safe store.
+  - Use Upstash Redis as the shared serverless-safe store.
   - Support IP and authenticated-user keys.
   - Add `Retry-After` for `429`.
+  - Fail closed with `503` for auth, claim, and verification mutations when Redis is unavailable.
+  - For reads, use a documented degraded policy: allow only a bounded best-effort request budget, emit alerts, and never silently remove limits.
 - [ ] **`lib/public-dto.ts`**
   - Explicit public field projections.
   - Never pass Prisma models directly to public responses.
@@ -86,8 +90,12 @@ Create these files before adding route handlers:
   - Create/update chamber.
   - Validate location, address, area, fee range, phone, and publish flag.
 - [ ] **`schedule-slot.schema.ts`**
-  - Validate weekday, start time, end time, and active state.
-  - Require end time to be after start time.
+  - Standardize times and recurrence rules to `Asia/Dhaka` (UTC+6, no DST).
+  - Validate weekday, start time, end time, active state, session label, recurrence metadata, and closure/notice fields.
+  - Support split/multiple sessions by allowing multiple slots per chamber/day.
+  - Support cross-midnight slots using an explicit `crossMidnight` flag and validated next-day end handling; do not reject `endTime <= startTime` blindly.
+  - Support alternating/biweekly recurrence metadata, including every 1st/3rd or 2nd/4th week and `EVERY_OTHER_WEEK`.
+  - Validate temporary closures, holidays, and leave/reschedule notices without deleting recurring slots.
 - [ ] **`claim.schema.ts`**
   - Validate email-match tokens.
   - Validate manual claim payloads: proof type, BM&DC/license number, supporting document URL, optional note, and admin reject reason.
@@ -240,9 +248,14 @@ Required behavior:
 
 Required behavior:
 
+- Standardize all schedule times and recurrence rules to `Asia/Dhaka` (UTC+6, no DST).
 - Validate weekday and time range.
-- Reject duplicate chamber/day/time combinations.
-- Reject invalid times.
+- Allow split/multiple sessions in a single day.
+- Support cross-midnight slots using an explicit `crossMidnight` flag and next-day end handling.
+- Support alternating/biweekly recurrence metadata, including every 1st/3rd or 2nd/4th week and `EVERY_OTHER_WEEK`.
+- Support temporary closures, holidays, and doctor leave/reschedule notices that show `On Leave / Rescheduled` without deleting recurring slots.
+- Reject duplicate or overlapping chamber/day/session combinations according to recurrence and effective dates.
+- Reject invalid times, invalid recurrence metadata, and invalid closure/reschedule ranges.
 - Owner/admin authorization.
 - Audit every mutation.
 
@@ -279,10 +292,14 @@ Required behavior:
   - Write audit entries for manual claim submit, approve, and reject.
   - Include rejection reason and reviewer ID for rejection.
 - **Private document handling**
-  - Validate MIME type and size.
-  - Store outside the public web root.
-  - Serve through signed URLs.
+  - Validate MIME type and size server-side.
+  - Allow only JPEG, PNG, WebP, and PDF.
+  - Enforce 10 MB maximum for JPEG/PNG/WebP and 20 MB maximum for PDF.
+  - Sanitize filenames and reject unsafe/spoofed files.
+  - Store in Cloudinary.
+  - Serve sensitive documents only to authorized admins/reviewers through private/authenticated or short-lived signed delivery.
   - Never expose claim documents or notes in public DTOs.
+  - Apply retention, deletion, quarantine, audit, and cleanup rules for rejected, superseded, and revoked requests.
 - Apply failure cooldown and claim rate limits.
 - Write audit entries for successful email-match claims.
 
@@ -405,8 +422,12 @@ Public pages must contain only public DTO fields.
 - [ ] Reject unknown fields.
 - [ ] Validate URL schemes.
 - [ ] Validate document MIME type and size.
-- [ ] Store documents outside the public web root.
-- [ ] Serve documents using signed URLs.
+- [ ] Allow only JPEG, PNG, WebP, and PDF.
+- [ ] Enforce 10 MB image and 20 MB PDF limits.
+- [ ] Sanitize filenames and reject unsafe/spoofed files.
+- [ ] Store verification/claim documents in Cloudinary.
+- [ ] Serve sensitive documents only through private/authenticated or short-lived signed delivery.
+- [ ] Apply retention, deletion, quarantine, audit, and cleanup rules.
 - [ ] Add CSP, nosniff, referrer, HSTS, and frame protection.
 - [ ] Use request IDs in structured logs.
 - [ ] Never log passwords, tokens, authorization headers, or PII.
@@ -449,6 +470,17 @@ Audit logs must be append-only and admin-queryable.
 - [ ] Owner/admin authorization tests.
 - [ ] Profile create/update tests.
 - [ ] Chamber/schedule tests.
+- [ ] Schedule tests for split/multiple sessions on one day.
+- [ ] Cross-midnight schedule tests.
+- [ ] Alternating/biweekly recurrence tests for 1st/3rd and 2nd/4th weeks and `EVERY_OTHER_WEEK`.
+- [ ] Temporary closure, holiday, leave, and reschedule notice tests.
+- [ ] Schedule overlap checks across recurrence and effective-date boundaries.
+- [ ] Phase 2 availability tests reuse Phase 1 effective-schedule rules and exclude closures, leave, rescheduled periods, and unavailable cross-midnight periods.
+- [ ] Cloudinary MIME/signature/size/spoof rejection tests.
+- [ ] Cloudinary private/signed delivery tests.
+- [ ] Cloudinary rejection/superseded/revocation retention and cleanup tests.
+- [ ] Upstash outage tests for auth/claim/verification fail-closed behavior.
+- [ ] Upstash degraded read-policy tests and alert emission.
 - [ ] Email-match claim tests.
 - [ ] Manual claim submission tests.
 - [ ] Manual claim admin approve/reject tests.
@@ -483,6 +515,10 @@ Phase 1 is complete only when:
 - [ ] Verification races return `409`.
 - [ ] Public search/filter/pagination works.
 - [ ] Public API never exposes private fields.
+- [ ] Cloudinary sensitive documents are private or short-lived signed and never appear in public DTOs.
+- [ ] Cloudinary cleanup and audit rules pass for rejected, superseded, and revoked requests.
+- [ ] Upstash Redis is configured and route limits fail closed or degrade according to the documented policy.
+- [ ] Asia/Dhaka schedule handling passes split-session, cross-midnight, alternating recurrence, closure, holiday, leave, and reschedule tests.
 - [ ] Public SEO pages, sitemap, and redirects work.
 - [ ] Audit logs and rate limits work.
 - [ ] CI migrations, lint, type-check, tests, build, and staging checks pass.

@@ -131,6 +131,11 @@ A doctor directory where patients can search and view doctor profiles (specialty
 **F7. Multi-chamber support**
 - A doctor can create, edit, and delete multiple chambers in Phase 1.
 - Each chamber has its own address, city/area, schedule slots, fee, and contact publish flags.
+- Schedule recurrence and display rules are standardized to `Asia/Dhaka` (UTC+6, no DST).
+- A chamber may have multiple sessions per day, including morning/evening split sessions.
+- Cross-midnight sessions are supported with an explicit cross-midnight flag and validated next-day end handling.
+- Alternating/biweekly recurrence is supported, including every 1st/3rd week, every 2nd/4th week, or `EVERY_OTHER_WEEK`.
+- Temporary closures, holidays, and doctor leave/reschedule notices remain separate from recurring slots so recurring schedules can be preserved.
 - Search results surface the doctor once, with the nearest/matching chamber highlighted.
 
 **F8. Per-field contact publish flags**
@@ -238,6 +243,9 @@ No self-serve payments, no subscriptions, no ad serving.
 
 ### 8.1 Validation
 - All mutations validated with Zod schemas at the server boundary (Route Handlers / Server Actions). Client-side validation is UX convenience only.
+- All schedule times and recurrence rules are standardized to `Asia/Dhaka` (UTC+6, no DST).
+- Schedule overlap checks must account for split sessions, cross-midnight sessions, recurrence metadata, effective dates, closures, holidays, leave, and reschedule notices.
+- Phase 1 validates and displays schedule edge cases. Phase 2 booking availability must reuse the same effective-schedule rules and exclude closures, leave, rescheduled, and cross-midnight unavailable periods.
 - Shared Zod schemas between client and server.
 - Reject unknown fields (strict schemas) to prevent mass-assignment.
 
@@ -283,7 +291,11 @@ This section is mandatory across all phases unless noted.
   - **Booking submission** (Phase 2): 10 per user per hour.
 - Return `429 Too Many Requests` with a `Retry-After` header.
 - Key by IP + user ID where authenticated; by IP alone otherwise. Trust proxy headers only from known proxies.
-- Store counters in a shared store (e.g., Upstash Redis or Neon-backed table for low-traffic tiers) — not in-memory, since serverless instances are ephemeral.
+- Store counters in **Upstash Redis**, not in-memory or in a Neon-backed table. Use atomic Redis operations and route-specific keys.
+- Redis outage behavior:
+ - Auth, claim, and verification mutations fail closed with `503 Service Unavailable` and a retryable error.
+ - Reads degrade explicitly: public search/profile reads may allow a documented best-effort read, but must apply application-level request budgets and emit alerts. Never silently fall back to unlimited reads.
+- Every limit must emit metrics and alert on repeated Redis failures.
 
 ### 9.2 Authentication and session security
 - Email verification required before any profile mutation.
@@ -297,7 +309,18 @@ This section is mandatory across all phases unless noted.
 - All inputs validated with Zod strict schemas.
 - Prisma parameterized queries only; never raw SQL string concatenation.
 - Sanitize/escape any user-provided HTML (bio, review text) before render; store raw, render escaped. If rich text is allowed later, use an allowlist sanitizer.
-- File/document uploads (verification documents): validate MIME type and size, store outside the public web root, serve via signed URLs, never trust the client-provided filename.
+- Verification and claim documents are stored in **Cloudinary**. Server-side upload validation is mandatory:
+  - Allowed MIME types: JPEG, PNG, WebP, and PDF.
+  - Enforce a 10 MB maximum for JPEG, PNG, and WebP images and a 20 MB maximum for PDFs, before upload and at the provider boundary.
+  - Sanitize filenames and never trust client filenames or extensions.
+  - Reject unsafe/spoofed files by validating detected MIME/signature, dimensions/pages where applicable, and provider validation results.
+- Sensitive verification/claim documents must not use unauthenticated public URLs. Deliver them to authorized admins or claim reviewers only through authenticated/private access or short-lived signed delivery.
+- Never expose raw document URLs or admin notes in public DTOs.
+- Retention and cleanup:
+  - Retain rejected/superseded/revoked documents only for the documented legal/security retention period.
+  - Delete or quarantine superseded documents when a request is replaced or revoked.
+  - Deletion and quarantine actions must be idempotent and written to an audit/cleanup log.
+  - Scheduled cleanup must verify Cloudinary deletion and never leave orphaned private assets.
 - URL fields (website, social links) validated to `http(s)` schemes only.
 
 ### 9.4 Access control and data exposure
